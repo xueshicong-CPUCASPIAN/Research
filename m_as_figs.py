@@ -37,6 +37,8 @@ Output (folder `results Dec 20`):
   P_s_sim_vs_theory_gauss_L1000.pdf           P(s), one panel per T
   m_as_sim_vs_theory_gauss_L1000.pdf          m(a_1, s), one panel per T
   P_a1_given_s_sim_vs_theory_gauss_L1000.pdf  P(a_1 | s), one panel per T
+  <each name>_unified.pdf                     the same figure with the same x and y range
+                                              (and colour scale) in every panel
 
 Run:  python3 m_as_figs.py
 """
@@ -60,6 +62,7 @@ A2_TAG   = '0.03'
 T_LIST   = [2, 5, 20, 100]
 CASES    = 'ABCDEF'
 MAX_AGE  = 5                      # generations since the mutation arose
+S_SHARED = 12e-3                  # end of the s axis of P(s) in the unified version
 MASSES   = (0.50, 0.80, 0.95)     # probability enclosed by the contours of m(a_1, s)
 
 BLUE, ORANGE, AQUA = '#257de0', '#f47230', '#00b894'
@@ -138,14 +141,16 @@ def new_figure(title):
     return fig, axes.ravel()
 
 
-def save(fig, name):
+def save(fig, name, unified):
+    if unified:
+        name = name.replace('.pdf', '_unified.pdf')
     path = os.path.join(OUTDIR, name)
     fig.savefig(path, bbox_inches='tight')
     plt.close(fig)
     print(f'Saved {os.path.normpath(path)}')
 
 
-def figure_P_s(data, hdr):
+def figure_P_s(data, hdr, unified=False):
     fig, axes = new_figure('Selection coefficient of new mutations, $P(s)$\n' + hdr)
     for ax, (T, d) in zip(axes, data.items()):
         dist  = gamma(T / 2, scale=d['A'] / (T * d['V_s']))
@@ -159,13 +164,23 @@ def figure_P_s(data, hdr):
         ax.set_xlabel(r'$s \times 10^3$')
         ax.set_ylabel(r'density of $s \times 10^3$')
         ax.set_ylim(bottom=0)
+    if unified:
+        top = max(ax.get_ylim()[1] for ax in axes)
+        for ax, (T, d) in zip(axes, data.items()):
+            ax.set_xlim(0, S_SHARED * 1e3)
+            ax.set_ylim(0, top)
+            cut = (d['s'] > S_SHARED).mean()
+            if cut >= 0.001:
+                ax.set_title(ax.get_title() + f'\n{cut:.1%} lie beyond the axis',
+                             color=INK, fontsize=10)
     axes[0].legend()
-    save(fig, f'P_s_sim_vs_theory_{DIR_NAME}_L1000.pdf')
+    save(fig, f'P_s_sim_vs_theory_{DIR_NAME}_L1000.pdf', unified)
 
 
-def figure_m(data, hdr):
+def figure_m(data, hdr, unified=False):
     fig, axes = new_figure('Joint distribution of new mutations, $m(a_1, s)$\n' + hdr)
     styles = ('-', '--', ':')
+    meshes = []
     for ax, (T, d) in zip(axes, data.items()):
         V_s, A = d['V_s'], d['A']
         a_max = 3.5 * np.sqrt(A / T)
@@ -175,6 +190,7 @@ def figure_m(data, hdr):
         H /= len(d['s']) * (a_edges[1] - a_edges[0]) * (s_edges[1] - s_edges[0]) * 1e3
         pcm = ax.pcolormesh(a_edges, s_edges * 1e3, np.ma.masked_equal(H.T, 0),
                             norm=LogNorm(), cmap='Blues', rasterized=True)
+        meshes.append(pcm)
         fig.colorbar(pcm, ax=ax, label=r'simulated density of $(a_1,\ s \times 10^3)$')
 
         # theory: contours of m, drawn from its log
@@ -183,21 +199,33 @@ def figure_m(data, hdr):
         for level, ls in zip(d['levels'], styles):
             ax.contour(a, s * 1e3, lm, levels=[level], colors=[INK], linestyles=[ls],
                        linewidths=1.6)
-        ax.plot(a, a**2 / (2 * V_s) * 1e3, color=ORANGE, lw=1.6)
+        wide = np.linspace(-1, 1, 2001) * max(3.5 * np.sqrt(e['A'] / t)
+                                              for t, e in data.items())
+        ax.plot(wide, wide**2 / (2 * V_s) * 1e3, color=ORANGE, lw=1.6)
         ax.set_xlim(-a_max, a_max)
         ax.set_ylim(0, s_max * 1e3)
         ax.set_title(f'T = {T}   ({len(d["s"]):,} mutations)', color=INK, fontsize=10)
         ax.set_xlabel(r'$a_1$')
         ax.set_ylabel(r'$s \times 10^3$')
+    if unified:
+        # every panel keeps its own bins, so the small clouds at large T stay resolved
+        x_top = max(ax.get_xlim()[1] for ax in axes)
+        y_top = max(ax.get_ylim()[1] for ax in axes)
+        c_lo  = min(m.norm.vmin for m in meshes)
+        c_hi  = max(m.norm.vmax for m in meshes)
+        for ax, m in zip(axes, meshes):
+            ax.set_xlim(-x_top, x_top)
+            ax.set_ylim(0, y_top)
+            m.set_clim(c_lo, c_hi)
     handles = [Line2D([], [], color=INK, ls=ls, lw=1.6,
                       label=f'theory: region holding {mass:.0%}')
                for mass, ls in zip(MASSES, styles)]
     handles.append(Line2D([], [], color=ORANGE, lw=1.6, label=r'limit $s = a_1^2 / 2V_s$'))
     fig.legend(handles=handles, loc='outside lower center', ncol=4, fontsize=9)
-    save(fig, f'm_as_sim_vs_theory_{DIR_NAME}_L1000.pdf')
+    save(fig, f'm_as_sim_vs_theory_{DIR_NAME}_L1000.pdf', unified)
 
 
-def figure_a1_given_s(data, hdr):
+def figure_a1_given_s(data, hdr, unified=False):
     fig, axes = new_figure(r'Effect on trait 1 given $s$, $P(a_1 \mid s)$' + '\n' + hdr)
     names = ('smallest third of $s$', 'middle third of $s$', 'largest third of $s$')
     for ax, (T, d) in zip(axes, data.items()):
@@ -215,11 +243,14 @@ def figure_a1_given_s(data, hdr):
             ax.set_ylim(0, 2.5)          # the density diverges at x = -1 and x = 1
         else:
             ax.set_ylim(0, 1.45 * pdf_x(0.0, T))
+        if unified:
+            ax.set_xlim(-1.05, 1.05)
+            ax.set_ylim(0, 1.1 * max(pdf_x(0.0, t) for t in data))
         ax.set_title(f'T = {T}', color=INK, fontsize=10)
         ax.set_xlabel(r'$a_1 / \sqrt{2 V_s s}$')
         ax.set_ylabel('density')
     axes[0].legend(fontsize=8, loc='upper center')
-    save(fig, f'P_a1_given_s_sim_vs_theory_{DIR_NAME}_L1000.pdf')
+    save(fig, f'P_a1_given_s_sim_vs_theory_{DIR_NAME}_L1000.pdf', unified)
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
@@ -245,6 +276,7 @@ if __name__ == '__main__':
 
     hdr = (rf"{DIR_NAME}, $A$ = {A:g}, $V_s$ = {V_s:g}, L = 1000, cases A–F pooled, "
            rf"alleles at most {MAX_AGE} generations old")
-    figure_P_s(data, hdr)
-    figure_m(data, hdr)
-    figure_a1_given_s(data, hdr)
+    for unified in (False, True):
+        figure_P_s(data, hdr, unified)
+        figure_m(data, hdr, unified)
+        figure_a1_given_s(data, hdr, unified)
